@@ -48,6 +48,7 @@ import express from "express";
 interface MockState {
 
   browserConnected: boolean;
+  browserSleeping: boolean;
   captureImpaired: boolean;
   chromeVersion: Nullable<string>;
   healthSnapshot: HealthSnapshot;
@@ -69,7 +70,7 @@ interface MockState {
 interface HealthBody {
 
   auth: Record<string, { since: string; status: "needsLogin" | "verified" }>;
-  browser: { captureImpaired: boolean; connected: boolean; pageCount: number };
+  browser: { captureImpaired: boolean; connected: boolean; pageCount: number; sleeping?: boolean };
   captureMode: string;
   chrome: Nullable<string>;
   clients: { byType: { count: number; type: string }[]; total: number };
@@ -131,6 +132,7 @@ function defaultMockState(): MockState {
   return {
 
     browserConnected: false,
+    browserSleeping: false,
     captureImpaired: false,
     chromeVersion: null,
     healthSnapshot: { channels: {}, domains: {} },
@@ -171,7 +173,8 @@ const deps: HealthDeps = {
   getHealthSnapshot: (): HealthSnapshot => mockState.healthSnapshot,
   getStreamCount: (): number => mockState.streamCount,
   getTotalSegmentMemory: (): number => mockState.totalSegmentMemory,
-  isBrowserConnected: (): boolean => mockState.browserConnected
+  isBrowserConnected: (): boolean => mockState.browserConnected,
+  isBrowserSleeping: (): boolean => mockState.browserSleeping
 };
 
 before(async () => {
@@ -681,5 +684,19 @@ describe("setupHealthEndpoint - GET /health sign-in and tune summary", () => {
 
     assert.equal(res.status, 200);
     assert.equal(body.status, "healthy");
+  });
+
+  test("an intentionally sleeping browser reports healthy with browser.sleeping set", async () => {
+
+    mockState.browserConnected = false;
+    mockState.browserSleeping = true;
+
+    const res = await fetch(urlFor("/health"));
+    const body = await res.json() as HealthBody;
+
+    assert.equal(res.status, 200);
+    assert.equal(body.status, "healthy");
+    assert.equal(body.browser.connected, false);
+    assert.equal(body.browser.sleeping, true);
   });
 });

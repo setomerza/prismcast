@@ -4,7 +4,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { getAllStreams, getStreamCount, getTotalSegmentMemory } from "../streaming/registry.ts";
-import { getBrowserPages, getCaptureImpairment, getChromeVersion, isBrowserConnected } from "../browser/index.ts";
+import { getBrowserPages, getCaptureImpairment, getChromeVersion, isBrowserConnected, isBrowserSleeping } from "../browser/index.ts";
 import { getPackageVersion, isFFmpegAvailable } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { ClientType } from "../streaming/clients.ts";
@@ -34,10 +34,11 @@ export interface HealthDeps {
   readonly getStreamCount: typeof getStreamCount;
   readonly getTotalSegmentMemory: typeof getTotalSegmentMemory;
   readonly isBrowserConnected: typeof isBrowserConnected;
+  readonly isBrowserSleeping?: typeof isBrowserSleeping;
 }
 
 const defaultHealthDeps: HealthDeps = { getAllStreams, getBrowserPages, getCaptureImpairment, getChromeVersion, getClientSummary, getHealthSnapshot,
-  getStreamCount, getTotalSegmentMemory, isBrowserConnected };
+  getStreamCount, getTotalSegmentMemory, isBrowserConnected, isBrowserSleeping };
 
 /**
  * The health decision: the tri-state status, its HTTP code, and the operator message. Deriving it in one place collapses what were three separate evaluations of
@@ -61,9 +62,10 @@ interface HealthDecision {
  * @param options.streamUtilization - Active streams divided by the configured concurrency limit.
  * @returns The tri-state decision consumed by the /health handler.
  */
-export function deriveHealthStatus(options: { browserConnected: boolean; captureImpaired: boolean; streamUtilization: number }): HealthDecision {
+export function deriveHealthStatus(options: { browserConnected: boolean; browserSleeping?: boolean; captureImpaired: boolean;
+  streamUtilization: number }): HealthDecision {
 
-  if(!options.browserConnected) {
+  if(!options.browserConnected && !options.browserSleeping) {
 
     return { httpStatus: 503, message: "Browser is not connected.", status: "unhealthy" };
   }
@@ -91,6 +93,7 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
   app.get("/health", async (_req: Request, res: Response): Promise<void> => {
 
     const browserConnected = deps.isBrowserConnected();
+    const browserSleeping = !browserConnected && (deps.isBrowserSleeping?.() ?? false);
 
     // Both browser facts are read here, before the first await, so the response describes one request-time instant. A request composes its own snapshot and there
     // is no cross-request cache to race, which is what lets this read sit at the top rather than beside the fields it feeds.
@@ -138,7 +141,7 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
     // warning below, giving monitoring and alerting systems headroom to react while streams can still be served rather than only flagging trouble at full saturation.
     const streamUtilization = deps.getStreamCount() / CONFIG.streaming.maxConcurrentStreams;
 
-    const decision = deriveHealthStatus({ browserConnected, captureImpaired, streamUtilization });
+    const decision = deriveHealthStatus({ browserConnected, browserSleeping, captureImpaired, streamUtilization });
 
     // The channel table's health indicators, summarised for monitoring: a provider asking to sign in again, or channels whose last tune failed, is what an operator
     // needs to hear about even while the browser itself is healthy.
@@ -162,7 +165,8 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
 
         captureImpaired: captureImpaired,
         connected: browserConnected,
-        pageCount: pageCount
+        pageCount: pageCount,
+        ...(browserSleeping ? { sleeping: true } : {})
       },
       captureMode: CONFIG.streaming.captureMode,
       chrome: deps.getChromeVersion(),

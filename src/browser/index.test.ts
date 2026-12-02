@@ -40,11 +40,11 @@ import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, composeSystemStatus, confirmSharedWindowPlacement, createDiscoveryPage,
-  decideRestartQuietPeriod, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile,
+  decideIdleSleep, decideRestartQuietPeriod, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile,
   findProfileHolder, getBrowserInstance, getCaptureImpairment, getChromeVersion, getExecutablePath, healActivatedCaptureTab, installActivationHeal,
-  isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, mirrorPlacement, noteSharedWindow, pickCarrierPage,
-  reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking,
-  startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
+  isBrowserConnected, isBrowserIdleForRestart, isBrowserSleeping, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, mirrorPlacement, noteSharedWindow,
+  pickCarrierPage, readIdleSleepMs, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences, setGracefulShutdown,
+  startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
@@ -2280,6 +2280,31 @@ describe("decideRestartQuietPeriod", () => {
     // A stream that starts during the quiet period resets the countdown, so the next empty tick starts it afresh rather than resuming one that had partly elapsed.
     assert.equal(decideRestartQuietPeriod({ age: MAX_AGE, quietPending: true, streamCount: 1 }), "cancel", "a running countdown is cancelled");
     assert.equal(decideRestartQuietPeriod({ age: MAX_AGE, quietPending: false, streamCount: 1 }), "skip", "with none running there is nothing to cancel");
+  });
+});
+
+describe("idle browser sleep", () => {
+
+  test("readIdleSleepMs parses positive minutes and disables sleep otherwise", () => {
+
+    assert.equal(readIdleSleepMs({}), 0);
+    assert.equal(readIdleSleepMs({ BROWSER_IDLE_SLEEP_MINUTES: "0" }), 0);
+    assert.equal(readIdleSleepMs({ BROWSER_IDLE_SLEEP_MINUTES: "-5" }), 0);
+    assert.equal(readIdleSleepMs({ BROWSER_IDLE_SLEEP_MINUTES: "abc" }), 0);
+    assert.equal(readIdleSleepMs({ BROWSER_IDLE_SLEEP_MINUTES: "15" }), 15 * 60000);
+    assert.equal(readIdleSleepMs({ BROWSER_IDLE_SLEEP_MINUTES: "0.5" }), 30000);
+  });
+
+  test("decideIdleSleep resets when busy or disabled, waits below threshold, sleeps at threshold", () => {
+
+    const limit = 15 * 60000;
+
+    assert.equal(decideIdleSleep({ idleMs: limit, idleSleepMs: 0, inFlightPages: 0, streamCount: 0 }), "reset");
+    assert.equal(decideIdleSleep({ idleMs: limit, idleSleepMs: limit, inFlightPages: 0, streamCount: 1 }), "reset");
+    assert.equal(decideIdleSleep({ idleMs: limit, idleSleepMs: limit, inFlightPages: 1, streamCount: 0 }), "reset");
+    assert.equal(decideIdleSleep({ idleMs: limit - 1, idleSleepMs: limit, inFlightPages: 0, streamCount: 0 }), "wait");
+    assert.equal(decideIdleSleep({ idleMs: limit, idleSleepMs: limit, inFlightPages: 0, streamCount: 0 }), "sleep");
+    assert.equal(isBrowserSleeping(), false);
   });
 });
 

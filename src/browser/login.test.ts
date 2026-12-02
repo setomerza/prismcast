@@ -355,6 +355,32 @@ describe("startLoginMode", () => {
     assert.equal(result.error, "Browser is not connected.", "same diagnostic regardless of null vs disconnected");
   });
 
+  test("wakes an intentionally sleeping browser before opening the login tab", async () => {
+
+    const pageStub = makePageStub();
+    const awakeBrowser = makeBrowserStub({ pageStub });
+    let wokePurpose: string | undefined;
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => null,
+      getCurrentBrowser: async (purpose): Promise<Browser> => {
+
+        wokePurpose = purpose;
+
+        return Promise.resolve(awakeBrowser);
+      },
+      isBrowserSleeping: (): boolean => true,
+      syncWindowVisibility: async (): Promise<void> => Promise.resolve()
+    });
+
+    const result = await startLoginMode("https://example.test/wake");
+
+    assert.equal(result.success, true, "sleeping browser was woken for login");
+    assert.equal(wokePurpose, "page", "login wakes with page purpose");
+    assert.equal(isLoginModeActive(), true, "login mode became active");
+  });
+
   test("returns failure with the formatted error when newPage rejects", async () => {
 
     // Negative test: if browser.newPage() rejects, the catch branch surfaces the formatted error and resets state. The page reference must not leak.

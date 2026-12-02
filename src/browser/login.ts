@@ -58,6 +58,8 @@ interface LoginDeps {
   readonly clock?: Clock;
 
   readonly getBrowserInstance: () => Nullable<Browser>;
+  readonly getCurrentBrowser?: (purpose: "capture" | "page") => Promise<Browser>;
+  readonly isBrowserSleeping?: () => boolean;
   readonly syncWindowVisibility: (page?: Page) => Promise<void>;
 }
 
@@ -141,8 +143,19 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
     return { error: "Login is already in progress.", success: false };
   }
 
-  // Ensure browser is available.
-  const browser = loginDeps?.getBrowserInstance() ?? null;
+  // Ensure browser is available. If the browser is intentionally sleeping after idle, wake it for the login session.
+  let browser = loginDeps?.getBrowserInstance() ?? null;
+
+  if(!browser?.connected && loginDeps?.isBrowserSleeping?.() && loginDeps.getCurrentBrowser) {
+
+    try {
+
+      browser = await loginDeps.getCurrentBrowser("page");
+    } catch(error) {
+
+      return { error: "Failed to wake browser for login: " + formatError(error), success: false };
+    }
+  }
 
   if(!browser?.connected) {
 

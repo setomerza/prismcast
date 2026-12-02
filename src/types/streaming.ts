@@ -141,6 +141,9 @@ export interface HealthStatus {
 
     // Number of open browser pages/tabs. Includes both stream pages and any stale pages pending cleanup.
     pageCount: number;
+
+    // True when the browser was intentionally closed after being idle (BROWSER_IDLE_SLEEP_MINUTES) and will relaunch on the next tune or login.
+    sleeping?: boolean;
   };
 
   // The media capture mode in effect, which the configuration holds at "ffmpeg".

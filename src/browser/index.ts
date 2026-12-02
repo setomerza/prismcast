@@ -137,6 +137,13 @@ function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecy
       "soon as nothing holds a page on it.", next.impairment.reason);
   }
 
+  // Clear the idle-sleep flag as soon as the supervisor moves toward a live browser or enters a degraded state.
+  if((next.kind === "launching") || (next.kind === "ready") || (next.kind === "trialing") || (next.kind === "degraded")) {
+
+    browserSleeping = false;
+    browserIdleSince = null;
+  }
+
   // The browser's connectivity is part of the SSE system status, so emit when a ready browser is published. Readiness-loss emits are owned by handleBrowserDisconnect
   // (genuine disconnect) and the shutdown path; emitSystemStatusChanged dedupes, so a redundant emit is a cheap no-op.
   if(next.kind === "ready") {
@@ -257,6 +264,11 @@ function cancelRestartQuietTimer(): void {
 
   restartTimers?.clear(RESTART_QUIET_KEY);
 }
+
+// Idle browser sleep state. When BROWSER_IDLE_SLEEP_MINUTES is positive, Chrome is closed after that many continuous minutes with zero streams and zero
+// in-flight pages so an idle container does not hold Chrome's memory. The next tune (or /auth/login) relaunches it on demand via supervisor.acquire().
+let browserSleeping = false;
+let browserIdleSince: Nullable<number> = null;
 
 // The process-wide graceful-shutdown state. app.ts shutdown() sets it early, and closeBrowser() sets it as a fallback for direct calls. While it is set, the
 // disconnect path stays quiet (no error log and no status emit) and the restart paths stand down; stream termination still runs. This prevents false
@@ -584,7 +596,7 @@ export async function syncWindowVisibility(page?: Page): Promise<void> {
 // Inject login's dependency set. This breaks the circular dependency (login needs getBrowserInstance and the window sync, index needs login functions) using the
 // same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Both accessors are hoisted function declarations, so this call reads them at module
 // evaluation time regardless of where they sit in the file. No clock is supplied, so login runs on the system clock the port defaults to.
-setLoginDeps({ getBrowserInstance, syncWindowVisibility });
+setLoginDeps({ getBrowserInstance, getCurrentBrowser, isBrowserSleeping, syncWindowVisibility });
 
 /**
  * The facts a system status is composed from: the browser and capture state, and the process and registry readings taken beside them. One shape, read by
@@ -1889,6 +1901,8 @@ function relinquishBrowserReadiness(streamTerminationReason: string): void {
 
   // Clear the adapter-held Chrome version and the cached user agent so stale values are not served before the next ready browser. We do not track Chrome's PID
   // directly - killStaleChrome discovers orphans via the OS process table on the next startup, which removes a class of state that could go stale.
+  browserSleeping = false;
+  browserIdleSince = null;
   currentChromeVersion = null;
   setChromeUserAgent(null);
 
@@ -2188,6 +2202,43 @@ export function isBrowserConnected(): boolean {
 }
 
 /**
+ * Returns true when Chrome was intentionally closed after being idle (BROWSER_IDLE_SLEEP_MINUTES) and is waiting for the next tune or login to relaunch it.
+ * @returns True while the browser is intentionally sleeping.
+ */
+export function isBrowserSleeping(): boolean {
+
+  return browserSleeping;
+}
+
+/**
+ * Reads the configured idle-sleep threshold in milliseconds from BROWSER_IDLE_SLEEP_MINUTES. Returns 0 when unset, non-positive, or invalid (sleep disabled).
+ * @param env - The environment to read. Defaults to the process environment.
+ * @returns Idle sleep duration in milliseconds, or 0 when disabled.
+ */
+export function readIdleSleepMs(env: Readonly<Record<string, string | undefined>> = process.env): number {
+
+  const minutes = Number.parseFloat(env["BROWSER_IDLE_SLEEP_MINUTES"] ?? "");
+
+  return (Number.isFinite(minutes) && (minutes > 0)) ? Math.round(minutes * 60000) : 0;
+}
+
+/**
+ * Pure decision for whether an idle browser should sleep, reset its idle clock, or keep waiting.
+ * @param facts - The elapsed idle time, configured threshold, and active stream/in-flight page counts.
+ * @returns "sleep" once continuously idle for idleSleepMs, "reset" when busy or disabled, "wait" otherwise.
+ */
+export function decideIdleSleep(facts: { readonly idleMs: number; readonly idleSleepMs: number; readonly inFlightPages: number;
+  readonly streamCount: number }): "reset" | "sleep" | "wait" {
+
+  if((facts.idleSleepMs <= 0) || (facts.streamCount > 0) || (facts.inFlightPages > 0)) {
+
+    return "reset";
+  }
+
+  return (facts.idleMs >= facts.idleSleepMs) ? "sleep" : "wait";
+}
+
+/**
  * Gets all open browser pages (tabs). This is used by the health check endpoint to report page count.
  * @returns Array of pages, or empty array if the browser is not connected.
  */
@@ -2307,6 +2358,8 @@ export async function closeBrowser(): Promise<void> {
   // close.
   clearPageTracking();
 
+  browserSleeping = false;
+  browserIdleSince = null;
   currentChromeVersion = null;
   setChromeUserAgent(null);
 
@@ -2723,6 +2776,33 @@ function checkBrowserRestart(timers: TimerRegistry, clock: Clock): void {
     LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
   }
 
+  // Idle browser sleep: when BROWSER_IDLE_SLEEP_MINUTES is set and nothing is using Chrome for that long, close it to release memory until the next tune.
+  const idleSleepMs = readIdleSleepMs();
+
+  if(idleSleepMs > 0) {
+
+    const facts = readRestartFacts();
+    const now = clock.now();
+    const idleMs = (browserIdleSince === null) ? 0 : (now - browserIdleSince);
+    const sleepAction = decideIdleSleep({ idleMs, idleSleepMs, inFlightPages: facts.inFlightPages, streamCount: facts.streamCount });
+
+    if(sleepAction === "reset") {
+
+      browserIdleSince = null;
+    } else if(sleepAction === "wait") {
+
+      browserIdleSince ??= now;
+    } else {
+
+      void sleepIdleBrowser(idleSleepMs);
+
+      return;
+    }
+  } else {
+
+    browserIdleSince = null;
+  }
+
   /* The age is measured on the clock this check was started with. The supervisor stamps the launch time on the system clock, which is the clock production
    * starts the check with, so in production the launch time and the reading it is subtracted from come from the same source.
    */
@@ -2756,6 +2836,49 @@ function checkBrowserRestart(timers: TimerRegistry, clock: Clock): void {
 
       break;
     }
+  }
+}
+
+/**
+ * Puts an idle browser to sleep by tearing Chrome down cleanly without relaunching it. The supervisor transitions to absent once Chrome exits, so the next tune
+ * or /auth/login launches a fresh browser on demand.
+ * @param idleSleepMs - The configured idle threshold, used only for the log message.
+ */
+async function sleepIdleBrowser(idleSleepMs: number): Promise<void> {
+
+  cancelRestartQuietTimer();
+
+  const browser = supervisor.current();
+  const facts = readRestartFacts();
+
+  if(gracefulShutdownInProgress || isLoginModeActive() || !isBrowserIdleForRestart("maintenance", facts) || (facts.inFlightPages > 0) || !browser?.connected) {
+
+    browserIdleSince = null;
+
+    return;
+  }
+
+  LOG.info("Putting browser to sleep after %d minute(s) idle; it will relaunch on the next tune.", Math.max(1, Math.round(idleSleepMs / 60000)));
+
+  browserSleeping = true;
+  browserIdleSince = null;
+
+  try {
+
+    supervisor.noteReadinessLost();
+    clearPageTracking();
+
+    const teardown = closeBrowserInstance(browser);
+
+    supervisor.noteTeardownBegun(teardown, BROWSER_TEARDOWN_DRAIN_BOUND_MS);
+
+    await teardown;
+
+    clearChannelSelectionCaches();
+    void emitCurrentSystemStatus();
+  } catch(error) {
+
+    LOG.error("Error putting idle browser to sleep: %s.", formatError(error));
   }
 }
 
