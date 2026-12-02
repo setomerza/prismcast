@@ -381,6 +381,29 @@ describe("startLoginMode", () => {
     assert.equal(isLoginModeActive(), true, "login mode became active");
   });
 
+  test("starts on-demand noVNC on login start and stops it on login end", async () => {
+
+    const pageStub = makePageStub();
+    const events: string[] = [];
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      startNoVnc: (): void => { events.push("start"); },
+      stopNoVnc: (): void => { events.push("stop"); },
+      syncWindowVisibility: async (): Promise<void> => Promise.resolve()
+    });
+
+    const result = await startLoginMode("https://example.test/vnc");
+
+    assert.equal(result.success, true);
+    assert.deepEqual(events, [ "start" ]);
+
+    await endLoginMode();
+
+    assert.deepEqual(events, [ "start", "stop" ]);
+  });
+
   test("returns failure with the formatted error when newPage rejects", async () => {
 
     // Negative test: if browser.newPage() rejects, the catch branch surfaces the formatted error and resets state. The page reference must not leak.

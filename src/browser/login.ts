@@ -60,6 +60,8 @@ interface LoginDeps {
   readonly getBrowserInstance: () => Nullable<Browser>;
   readonly getCurrentBrowser?: (purpose: "capture" | "page") => Promise<Browser>;
   readonly isBrowserSleeping?: () => boolean;
+  readonly startNoVnc?: () => void;
+  readonly stopNoVnc?: () => void;
   readonly syncWindowVisibility: (page?: Page) => Promise<void>;
 }
 
@@ -164,6 +166,9 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
 
   try {
 
+    // Start on-demand x11vnc/noVNC early so it is listening while the login page loads.
+    loginDeps?.startNoVnc?.();
+
     /* Create a new page for login. We intentionally do NOT register it as a managed page so stale page cleanup ignores it. The local variable avoids repeated
      * null narrowing on the module-level loginPage reference. Nothing declares a surface on this page, so it renders at the window's own dimensions - which is
      * what a human working inside the real window needs, in contrast to the automated pages that carry a declared surface for capture or for layout.
@@ -232,6 +237,7 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
     }
 
     loginPage = null;
+    loginDeps?.stopNoVnc?.();
 
     return { error: formatError(error), success: false };
   }
@@ -280,6 +286,8 @@ export async function endLoginMode(): Promise<void> {
 
   // Settle the browser window against the policy now that this session's claim on it is gone.
   if(wasActive) {
+
+    loginDeps?.stopNoVnc?.();
 
     if(loginDeps?.getBrowserInstance()?.connected) {
 
@@ -359,6 +367,7 @@ export function clearLoginState(): boolean {
   }
 
   resetLoginState();
+  loginDeps?.stopNoVnc?.();
 
   return true;
 }

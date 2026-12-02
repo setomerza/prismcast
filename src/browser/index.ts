@@ -9,6 +9,7 @@ import type { Config, Nullable } from "../types/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, isProcessRunning, listProcesses, setChromeUserAgent, startTimer } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
+import { startOnDemandNoVnc, stopOnDemandNoVnc } from "./novnc.ts";
 import { getAllStreams, getStreamCount, hasActiveCaptureStreams, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation } from "./tabSelection.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
@@ -596,7 +597,8 @@ export async function syncWindowVisibility(page?: Page): Promise<void> {
 // Inject login's dependency set. This breaks the circular dependency (login needs getBrowserInstance and the window sync, index needs login functions) using the
 // same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Both accessors are hoisted function declarations, so this call reads them at module
 // evaluation time regardless of where they sit in the file. No clock is supplied, so login runs on the system clock the port defaults to.
-setLoginDeps({ getBrowserInstance, getCurrentBrowser, isBrowserSleeping, syncWindowVisibility });
+setLoginDeps({ getBrowserInstance, getCurrentBrowser, isBrowserSleeping, startNoVnc: startOnDemandNoVnc, stopNoVnc: stopOnDemandNoVnc,
+  syncWindowVisibility });
 
 /**
  * The facts a system status is composed from: the browser and capture state, and the process and registry readings taken beside them. One shape, read by
@@ -2360,6 +2362,7 @@ export async function closeBrowser(): Promise<void> {
 
   browserSleeping = false;
   browserIdleSince = null;
+  stopOnDemandNoVnc();
   currentChromeVersion = null;
   setChromeUserAgent(null);
 

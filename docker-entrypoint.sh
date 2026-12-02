@@ -13,8 +13,8 @@ SCREEN_DEPTH=${SCREEN_DEPTH:-24}
 VNC_PORT=${VNC_PORT:-5900}
 NOVNC_PORT=${NOVNC_PORT:-6080}
 
-# Export the screen dimensions so the Chrome wrapper can size the browser window to fill the virtual display.
-export SCREEN_WIDTH SCREEN_HEIGHT
+# Export the screen dimensions and VNC ports so the Chrome wrapper and on-demand noVNC use the same values.
+export SCREEN_WIDTH SCREEN_HEIGHT VNC_PORT NOVNC_PORT
 
 # Set up XDG_RUNTIME_DIR (required by libva to avoid "XDG_RUNTIME_DIR not set" errors).
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/runtime-root}
@@ -116,42 +116,47 @@ if ! kill -0 $XVFB_PID 2>/dev/null; then
 fi
 echo "Xvfb started successfully (DRI3: ${VFBCOMMAND:-disabled})."
 
-# Start x11vnc (VNC server for the virtual display).
-echo "Starting x11vnc..."
-if [ -f /root/.vnc/passwd ]; then
-  # Use an existing VNC password file if one has been configured.
-  x11vnc -display ${DISPLAY} -forever -shared -rfbauth /root/.vnc/passwd -rfbport ${VNC_PORT} -quiet &
+# Ensure the VNC password file exists when NOVNC_PASSWORD is set (used by both always-on and on-demand x11vnc).
+if [ ! -f /root/.vnc/passwd ] && [ -n "$NOVNC_PASSWORD" ]; then
+  mkdir -p /root/.vnc
+  x11vnc -storepasswd "$NOVNC_PASSWORD" /root/.vnc/passwd
+fi
+
+if [ "${NOVNC_ON_DEMAND:-0}" = "1" ]; then
+  echo "noVNC: on-demand mode enabled (x11vnc and noVNC start on /auth/login and stop on /auth/done)."
 else
-  # No existing password file. If NOVNC_PASSWORD is set, create one from the environment variable. Otherwise, run without authentication.
-  if [ -n "$NOVNC_PASSWORD" ]; then
-    x11vnc -storepasswd "$NOVNC_PASSWORD" /root/.vnc/passwd
+  # Start x11vnc (VNC server for the virtual display).
+  echo "Starting x11vnc..."
+  if [ -f /root/.vnc/passwd ]; then
+    # Use an existing VNC password file if one has been configured.
     x11vnc -display ${DISPLAY} -forever -shared -rfbauth /root/.vnc/passwd -rfbport ${VNC_PORT} -quiet &
   else
+    # No existing password file and no NOVNC_PASSWORD set. Run without authentication.
     x11vnc -display ${DISPLAY} -forever -shared -nopw -rfbport ${VNC_PORT} -quiet &
   fi
-fi
-X11VNC_PID=$!
-sleep 1
+  X11VNC_PID=$!
+  sleep 1
 
-# Verify that x11vnc started successfully.
-if ! kill -0 $X11VNC_PID 2>/dev/null; then
-  echo "ERROR: x11vnc failed to start."
-  exit 1
-fi
-echo "x11vnc started successfully."
+  # Verify that x11vnc started successfully.
+  if ! kill -0 $X11VNC_PID 2>/dev/null; then
+    echo "ERROR: x11vnc failed to start."
+    exit 1
+  fi
+  echo "x11vnc started successfully."
 
-# Start noVNC (web-based VNC client).
-echo "Starting noVNC..."
-/usr/share/novnc/utils/novnc_proxy --vnc localhost:${VNC_PORT} --listen ${NOVNC_PORT} &
-NOVNC_PID=$!
-sleep 1
+  # Start noVNC (web-based VNC client).
+  echo "Starting noVNC..."
+  /usr/share/novnc/utils/novnc_proxy --vnc localhost:${VNC_PORT} --listen ${NOVNC_PORT} &
+  NOVNC_PID=$!
+  sleep 1
 
-# Verify that noVNC started successfully.
-if ! kill -0 $NOVNC_PID 2>/dev/null; then
-  echo "ERROR: noVNC failed to start."
-  exit 1
+  # Verify that noVNC started successfully.
+  if ! kill -0 $NOVNC_PID 2>/dev/null; then
+    echo "ERROR: noVNC failed to start."
+    exit 1
+  fi
+  echo "noVNC started successfully."
 fi
-echo "noVNC started successfully."
 
 echo ""
 echo "=============================================="
